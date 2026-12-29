@@ -6,12 +6,20 @@
 -- /nudge pause <minutes>  pause (default 60)
 -- /nudge resume           resume and restart the countdown
 -- /nudge sound            turn the sound on or off (saved)
+--
+-- The minimap icon shows the minutes left. The interval can also be set under
+-- Options > AddOns > Nudge.
 
 local ADDON_NAME = ...
 
 local BREAK_SECONDS = 25
 local AFTER_COMBAT_DELAY = 5 -- seconds to wait after combat, for looting etc.
-local DEFAULTS = { minutes = 25, sound = true }
+local MIN_MINUTES, MAX_MINUTES = 1, 240
+local DEFAULTS = {
+    minutes = 25,
+    sound = true,
+    minimapAngle = 200, -- degrees counterclockwise from the right-hand side
+}
 local MESSAGE = "Turn your head, roll your shoulders, change posture!"
 
 local db
@@ -25,6 +33,18 @@ end
 
 local function scheduleNext()
     nextBreak = GetTime() + db.minutes * 60
+end
+
+-- Used by both /nudge every and the settings pane. Returns false if the number
+-- isn't usable. Setting the same number again leaves the countdown alone.
+local function setMinutes(number)
+    number = number and math.floor(number + 0.5)
+    if not number or number < MIN_MINUTES or number > MAX_MINUTES then return false end
+    if number ~= db.minutes then
+        db.minutes = number
+        scheduleNext()
+    end
+    return true
 end
 
 -- Popup ---------------------------------------------------------------------
@@ -73,9 +93,159 @@ local function startBreak()
     end
 end
 
+-- Minimap icon --------------------------------------------------------------
+
+local openSettings -- defined with the settings pane
+
+local icon = CreateFrame("Button", "NudgeMinimapButton", Minimap)
+icon:SetSize(31, 31)
+icon:SetFrameStrata("MEDIUM")
+icon:SetFrameLevel(8)
+icon:RegisterForClicks("LeftButtonUp")
+icon:RegisterForDrag("LeftButton")
+icon:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+
+local iconBackground = icon:CreateTexture(nil, "BACKGROUND")
+iconBackground:SetTexture("Interface\\Minimap\\UI-Minimap-Background")
+iconBackground:SetSize(24, 24)
+iconBackground:SetPoint("CENTER")
+
+local iconBorder = icon:CreateTexture(nil, "OVERLAY")
+iconBorder:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+iconBorder:SetSize(50, 50)
+iconBorder:SetPoint("TOPLEFT")
+
+local iconText = icon:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+iconText:SetPoint("CENTER")
+
+local function placeIcon()
+    local angle = math.rad(db.minimapAngle)
+    local radius = Minimap:GetWidth() / 2 + 5
+    icon:ClearAllPoints()
+    icon:SetPoint("CENTER", Minimap, "CENTER", math.cos(angle) * radius, math.sin(angle) * radius)
+end
+
+local function followCursor()
+    local scale = Minimap:GetEffectiveScale()
+    local cursorX, cursorY = GetCursorPosition()
+    local centerX, centerY = Minimap:GetCenter()
+    db.minimapAngle = math.deg(math.atan2(cursorY / scale - centerY, cursorX / scale - centerX))
+    placeIcon()
+end
+
+local function clock(seconds)
+    seconds = math.max(0, math.ceil(seconds))
+    return ("%d:%02d"):format(math.floor(seconds / 60), seconds % 60)
+end
+
+local function showTooltip()
+    GameTooltip:SetOwner(icon, "ANCHOR_LEFT")
+    GameTooltip:SetText("Nudge")
+    if breakEnds then
+        GameTooltip:AddLine("Time to move!", 1, 1, 1)
+    elseif pausedUntil then
+        GameTooltip:AddLine("Paused for another " .. clock(pausedUntil - GetTime()), 1, 1, 1)
+    elseif nextBreak <= GetTime() then
+        GameTooltip:AddLine("Next nudge after combat", 1, 1, 1)
+    else
+        GameTooltip:AddLine("Next nudge in " .. clock(nextBreak - GetTime()), 1, 1, 1)
+    end
+    GameTooltip:AddLine("Click for settings. Drag to move.")
+    GameTooltip:Show()
+end
+
+-- White minutes until the next nudge, gray minutes left in a pause, or "!" when
+-- a nudge is showing or waiting for combat to end.
+local function updateIcon()
+    local left = math.ceil(((pausedUntil or nextBreak) - GetTime()) / 60)
+    if breakEnds or left <= 0 then
+        iconText:SetText("!")
+    else
+        iconText:SetText(left)
+    end
+    if pausedUntil and not breakEnds then
+        iconText:SetTextColor(0.5, 0.5, 0.5)
+    else
+        iconText:SetTextColor(1, 1, 1)
+    end
+    if GameTooltip:IsOwned(icon) then showTooltip() end
+end
+
+icon:SetScript("OnEnter", showTooltip)
+icon:SetScript("OnLeave", function() GameTooltip:Hide() end)
+icon:SetScript("OnClick", function() openSettings() end)
+icon:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", followCursor) end)
+icon:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+
+-- Settings pane: Options > AddOns > Nudge ------------------------------------
+
+local function createSettings()
+    local pane = CreateFrame("Frame")
+    pane:Hide()
+
+    local heading = pane:CreateFontString(nil, "ARTWORK", "GameFontNormalLarge")
+    heading:SetPoint("TOPLEFT", 16, -16)
+    heading:SetText("Nudge")
+
+    local label = pane:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+    label:SetPoint("TOPLEFT", heading, "BOTTOMLEFT", 0, -24)
+    label:SetText("Minutes between nudges")
+
+    local box = CreateFrame("EditBox", nil, pane, "InputBoxTemplate")
+    box:SetSize(50, 20)
+    box:SetPoint("LEFT", label, "RIGHT", 16, 0)
+    box:SetAutoFocus(false)
+    box:SetNumeric(true)
+    box:SetMaxLetters(3)
+
+    local hint = pane:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
+    hint:SetPoint("TOPLEFT", label, "BOTTOMLEFT", 0, -12)
+    hint:SetText(("From %d to %d. The default is %d. Press Enter to save.")
+        :format(MIN_MINUTES, MAX_MINUTES, DEFAULTS.minutes))
+
+    local function refresh()
+        box:SetText(tostring(db.minutes))
+        box:SetCursorPosition(0)
+    end
+    local function save()
+        setMinutes(tonumber(box:GetText()))
+        refresh() -- puts the old number back if the new one wasn't usable
+        updateIcon()
+    end
+
+    box:SetScript("OnEnterPressed", function(self) self:ClearFocus() end)
+    box:SetScript("OnEscapePressed", function(self)
+        refresh()
+        self:ClearFocus()
+    end)
+    box:HookScript("OnEditFocusLost", save)
+    pane:SetScript("OnShow", refresh)
+
+    -- The Options window calls these.
+    pane.OnCommit = save
+    pane.OnRefresh = refresh
+    pane.OnDefault = function()
+        setMinutes(DEFAULTS.minutes)
+        refresh()
+        updateIcon()
+    end
+
+    refresh()
+    local category = Settings.RegisterCanvasLayoutCategory(pane, "Nudge")
+    Settings.RegisterAddOnCategory(category)
+
+    openSettings = function()
+        if inCombat then
+            say("settings can't be opened during combat.")
+        else
+            Settings.OpenToCategory(category:GetID())
+        end
+    end
+end
+
 -- Timing --------------------------------------------------------------------
 
-local function tick()
+local function advance()
     local now = GetTime()
     if breakEnds then
         local left = math.ceil(breakEnds - now)
@@ -96,6 +266,11 @@ local function tick()
     end
 end
 
+local function tick()
+    advance()
+    updateIcon()
+end
+
 -- Commands ------------------------------------------------------------------
 
 SLASH_NUDGE1 = "/nudge"
@@ -111,12 +286,10 @@ SlashCmdList.NUDGE = function(input)
             startBreak()
         end
     elseif command == "every" then
-        if number and number >= 1 and number <= 240 then
-            db.minutes = number
-            scheduleNext()
-            say("reminding you every " .. number .. " min.")
+        if setMinutes(number) then
+            say("reminding you every " .. db.minutes .. " min.")
         else
-            say("use a number from 1 to 240, like /nudge every 25")
+            say(("use a number from %d to %d, like /nudge every 25"):format(MIN_MINUTES, MAX_MINUTES))
         end
     elseif command == "pause" then
         local minutes = number and number > 0 and number or 60
@@ -137,6 +310,7 @@ SlashCmdList.NUDGE = function(input)
         say((pausedUntil and "paused for another " or "next reminder in ") .. left .. " min.")
         say("commands: now, every <min>, pause <min>, resume, sound")
     end
+    updateIcon()
 end
 
 -- Events --------------------------------------------------------------------
@@ -156,6 +330,9 @@ events:SetScript("OnEvent", function(self, event, name)
         end
         inCombat = InCombatLockdown() -- true if you /reload mid-fight
         scheduleNext()
+        placeIcon()
+        createSettings()
+        updateIcon()
         C_Timer.NewTicker(1, tick)
     elseif event == "PLAYER_REGEN_DISABLED" then
         inCombat = true

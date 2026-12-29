@@ -52,6 +52,25 @@ To update, download the ZIP again and replace the `Nudge` folder in `AddOns`. Yo
 settings are stored separately, so you'll keep them. To remove Nudge, delete that
 folder.
 
+## Minimap icon
+
+The icon on the edge of the minimap shows the minutes until the next nudge. Hover
+over it for the exact time.
+
+- **White number:** minutes until the next nudge.
+- **Gray number:** paused, with the minutes left in the pause.
+- **`!`:** a nudge is showing, or waiting for combat to end.
+
+Drag the icon to move it around the minimap. Click it to open the settings.
+
+## Settings
+
+Go to **Options > AddOns > Nudge**, type the number of minutes between nudges, and
+press Enter. It can be 1 to 240, and the default is 25. A new number restarts the
+countdown.
+
+The settings can't be opened from the icon during combat.
+
 ## Commands
 
 | Command | What it does |
@@ -63,7 +82,7 @@ folder.
 | `/nudge resume` | End a pause and restart the countdown |
 | `/nudge sound` | Turn the sound on or off |
 
-The interval and sound settings are remembered. The countdown restarts, and any
+The interval, sound setting and icon position are remembered. The countdown restarts, and any
 pause ends, when you log in or `/reload`.
 
 If another break reminder is running on the same computer, pause it while you play.
