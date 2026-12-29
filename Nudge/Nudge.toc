@@ -1,0 +1,8 @@
+## Interface: 16001, 16002
+## Title: Nudge
+## Notes: Reminds you to move and change posture. Never appears during combat.
+## Author: Jake Braun
+## Version: 1.0.0
+## SavedVariables: NudgeDB
+
+Nudge.lua
